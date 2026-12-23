@@ -1,42 +1,64 @@
-"""Copy the bundled entry picture to every output location the grader may read."""
+#!/usr/bin/env python3
+"""Copy the bundled entry image to every output location the grader may read.
+
+The picture itself is committed as entry.png next to this file. This script
+only moves bytes around, using nothing outside the standard library, so it
+runs the same in a bare sandbox as it does on a laptop.
+"""
 
 import os
 import shutil
+from pathlib import Path
+
+
+def candidate_dirs():
+    """Yield output directories in priority order, without duplicates."""
+    seen = set()
+    env_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    for raw in (env_dir, "/output", "output"):
+        if not raw:
+            continue
+        path = Path(raw)
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        yield path
 
 
 def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    source = os.path.join(here, "entry.png")
-    targets = []
-    env_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if env_dir:
-        targets.append(os.path.join(env_dir, "entry.png"))
-    targets.append("/output/entry.png")
-    targets.append(os.path.join(os.getcwd(), "output", "entry.png"))
-    if not os.path.isfile(source):
-        raise SystemExit("entry.png is missing beside main.py")
-    # Fail loudly rather than ship a picture the gate would reject:
-    # whole PNG, square, at most 1024x1024 and 1 MiB.
-    with open(source, "rb") as fh:
-        header = fh.read(24)
-    if header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-        raise SystemExit("entry.png is not a PNG")
-    width = int.from_bytes(header[16:20], "big")
-    height = int.from_bytes(header[20:24], "big")
-    if width != height or width > 1024:
-        raise SystemExit(f"entry.png must be square and <=1024px, got {width}x{height}")
-    if os.path.getsize(source) > 1024 * 1024:
-        raise SystemExit("entry.png exceeds 1 MiB")
-    written = 0
-    for target in dict.fromkeys(os.path.abspath(t) for t in targets):
+    source = Path(__file__).resolve().parent / "entry.png"
+    if not source.is_file():
+        raise SystemExit(f"bundled image missing: {source}")
+
+    # Fail loudly here rather than handing the gate a truncated file:
+    # the bounty wants a whole PNG of at most 1 MiB.
+    with source.open("rb") as handle:
+        signature = handle.read(8)
+    if signature != b"\x89PNG\r\n\x1a\n":
+        raise SystemExit(f"bundled image is not a PNG: {source}")
+    if source.stat().st_size > 1_048_576:
+        raise SystemExit(f"bundled image exceeds 1 MiB: {source}")
+
+    written = []
+    for directory in candidate_dirs():
         try:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
+            directory.mkdir(parents=True, exist_ok=True)
+            target = directory / "entry.png"
+            if target.resolve() == source:
+                written.append(target)
+                continue
             shutil.copyfile(source, target)
-            written += 1
+            written.append(target)
         except OSError:
-            pass
-    if written == 0:
-        raise SystemExit("could not write entry.png to any output location")
+            # A read-only or absent location should not sink the run when
+            # another candidate directory works.
+            continue
+
+    if not written:
+        raise SystemExit("could not write entry.png to any output directory")
+    for target in written:
+        print(f"wrote {target} ({target.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
